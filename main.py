@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,7 +10,7 @@ import os
 from typing import Dict
 from dotenv import load_dotenv
 
-# Load environment variables
+# Load environment variables (for local dev only; Render ignores .env)
 load_dotenv()
 
 app = FastAPI()
@@ -23,13 +23,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-CLAUDE_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+# Load Claude API key from environment variable (Render sets this in dashboard)
+CLAUDE_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+
 if not CLAUDE_API_KEY:
-    print("⚠️  WARNING: ANTHROPIC_API_KEY not set. Please add it to .env file or environment variables.")
+    raise RuntimeError(
+        "ANTHROPIC_API_KEY is not set. "
+        "Please add it in Render.com Dashboard → Environment Variables."
+    )
 
 client = Anthropic(api_key=CLAUDE_API_KEY)
 
-# Store full extracted PDF text for each chatbot
+# In-memory storage for chatbots (PDF text)
 chatbots: Dict[str, str] = {}
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -40,7 +45,7 @@ async def home():
         return f.read()
 
 @app.post("/create_chatbot")
-async def create_chatbot(file: UploadFile = File(...)):
+async def create_chatbot(file: UploadFile = File(...), request: Request = None):
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are allowed")
 
@@ -56,19 +61,21 @@ async def create_chatbot(file: UploadFile = File(...)):
     if len(text) < 50:
         raise HTTPException(status_code=400, detail="PDF contains too little text")
 
-    # Claude 3 Haiku supports up to 200k tokens — very generous
+    # Truncate safely for Claude context
     if len(text) > 180000:
         text = text[:180000] + "\n\n[Content truncated for optimal performance]"
 
     chatbot_id = str(uuid.uuid4())
     chatbots[chatbot_id] = text
 
-    embed_code = f"""<script src="YOUR_DEPLOYED_URL/static/chat-widget.js"></script>
+    # Dynamically get the current server URL (works on Render/localhost)
+    base_url = str(request.base_url).rstrip('/')
+    embed_code = f"""<script src="{base_url}/static/chat-widget.js"></script>
 <script>
-    initChatWidget("{chatbot_id}", "YOUR_DEPLOYED_URL");
+    initChatWidget("{chatbot_id}", "{base_url}");
 </script>"""
 
-    note = "<!-- Replace YOUR_DEPLOYED_URL with your actual server URL (e.g. https://yourapp.onrender.com) -->"
+    note = "<!-- Embed code auto-generated with your deployed URL -->"
 
     return {
         "message": "Claude AI-Powered Chatbot created successfully! 🤖",
@@ -89,14 +96,14 @@ async def ask_question(chatbot_id: str = Form(...), question: str = Form(...)):
 
     try:
         message = client.messages.create(
-            model="claude-3-haiku-20240307",  # Fast, accurate, and cost-effective
-            # Use "claude-3-sonnet-20240229" or "claude-3-opus-20240229" for smarter responses if needed
-            max_tokens=600,
+            model="claude-3-haiku-20240307",
+            max_tokens=350,
             temperature=0.3,
             system="You are an expert assistant that answers questions based ONLY on the provided PDF content. "
                    "Be accurate, concise, natural, and helpful. "
-                   "If the answer is not in the PDF, respond with: "
-                   "'I couldn’t find that information in the PDF.'",
+                   "Also answer the Greetings. "
+                   "If the answer is not in the PDF, only respond with: "
+                   "'I am sorry I cannot answer this. The answer of that question is not in the provided PDF document.'",
             messages=[
                 {
                     "role": "user",
@@ -108,7 +115,7 @@ async def ask_question(chatbot_id: str = Form(...), question: str = Form(...)):
         answer = message.content[0].text.strip()
 
     except Exception as e:
-        answer = "Sorry, there was an error contacting Claude AI. Please try again."
+        answer = "Sorry, there was an error. Please try again."
 
     return {"answer": answer}
 
