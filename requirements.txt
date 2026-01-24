@@ -5,3 +5,4 @@ nltk==3.8.1
 python-multipart==0.0.9
 openai==1.51.0  # Latest as of Jan 2026
 python-dotenv==1.0.1  # For secure API key storage
+Anthropic==3.1.0  # Latest as of Jan 2026
